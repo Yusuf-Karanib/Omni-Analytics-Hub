@@ -11,7 +11,8 @@ Multi-tenant, company-agnostic inventory management and financial analytics plat
 - **components/theme-provider.tsx** - Light/dark theme provider
 - **components/theme-toggle.tsx** - Theme toggle button
 - **pages/data-ingestion.tsx** - CSV/JSON file upload, dataset management, data preview
-- **pages/financial-insights.tsx** - Analytics dashboard with charts (Recharts), risk metrics
+- **pages/financial-insights.tsx** - Analytics dashboard with charts (Recharts), risk metrics, and Opportunity Loss Report (AED)
+- **FinancialRiskService.ts** - Client-side service for simulated opportunity loss calculations with Brand Loyalty Penalty
 - **pages/system-health.tsx** - Platform status, module diagnostics, tenant overview
 
 ### Backend (server/)

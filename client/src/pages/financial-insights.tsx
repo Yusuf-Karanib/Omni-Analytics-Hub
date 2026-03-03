@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   TrendingDown,
@@ -7,11 +8,25 @@ import {
   ShieldCheck,
   Package,
   BarChart3,
+  FileText,
+  ChevronDown,
+  ChevronUp,
+  ArrowUpDown,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
+import { Separator } from "@/components/ui/separator";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
 import {
   BarChart,
   Bar,
@@ -27,7 +42,19 @@ import {
   AreaChart,
   Area,
 } from "recharts";
+import { FinancialRiskService } from "@/FinancialRiskService";
 import type { AnalyticsResult, InventoryItem, Tenant } from "@shared/schema";
+
+const USD_TO_AED = 3.6725;
+
+function formatAED(value: number): string {
+  return new Intl.NumberFormat("en-AE", {
+    style: "currency",
+    currency: "AED",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value);
+}
 
 interface FinancialInsightsProps {
   tenant: Tenant | null;
@@ -74,7 +101,14 @@ const CHART_COLORS = [
   "hsl(197, 37%, 40%)",
 ];
 
+type SortField = "sku" | "productName" | "category" | "currentStock" | "baseLossAED" | "penaltyAED" | "totalLossAED";
+type SortDirection = "asc" | "desc";
+
 export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
+  const [sortField, setSortField] = useState<SortField>("totalLossAED");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
+  const [showAllRows, setShowAllRows] = useState(false);
+
   const { data: analytics, isLoading: analyticsLoading } = useQuery<AnalyticsResult | null>({
     queryKey: ["/api/analytics", tenant?.id],
     enabled: !!tenant,
@@ -84,6 +118,52 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
     queryKey: ["/api/inventory", tenant?.id],
     enabled: !!tenant,
   });
+
+  const riskService = useMemo(() => new FinancialRiskService({ brandLoyaltyPenaltyRate: 0.15 }), []);
+
+  const simulatedReport = useMemo(() => {
+    if (!tenant) return [];
+    const simItems = riskService.generateSimulatedData(tenant.name, 20);
+    return simItems.map((item) => {
+      const loss = riskService.calculateOpportunityLoss(item.price, item.avgDailySales, item.leadTime);
+      return {
+        ...item,
+        baseLossAED: loss.baseLoss * USD_TO_AED,
+        penaltyAED: loss.brandLoyaltyPenalty * USD_TO_AED,
+        totalLossAED: loss.totalLoss * USD_TO_AED,
+        penaltyRate: loss.brandLoyaltyPenaltyRate,
+      };
+    });
+  }, [tenant, riskService]);
+
+  const sortedReport = useMemo(() => {
+    return [...simulatedReport].sort((a, b) => {
+      const aVal = a[sortField];
+      const bVal = b[sortField];
+      if (typeof aVal === "string" && typeof bVal === "string") {
+        return sortDirection === "asc" ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal);
+      }
+      const numA = Number(aVal);
+      const numB = Number(bVal);
+      return sortDirection === "asc" ? numA - numB : numB - numA;
+    });
+  }, [simulatedReport, sortField, sortDirection]);
+
+  const handleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDirection("desc");
+    }
+  };
+
+  const displayedRows = showAllRows ? sortedReport : sortedReport.slice(0, 10);
+
+  const totalOpportunityLossAED = simulatedReport.reduce((sum, r) => sum + r.totalLossAED, 0);
+  const totalBaseLossAED = simulatedReport.reduce((sum, r) => sum + r.baseLossAED, 0);
+  const totalPenaltyAED = simulatedReport.reduce((sum, r) => sum + r.penaltyAED, 0);
+  const highRiskCount = simulatedReport.filter((r) => r.currentStock <= r.reorderPoint).length;
 
   if (!tenant) {
     return (
@@ -148,6 +228,22 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
     }, [] as { range: string; count: number }[]);
 
   const healthScore = analytics?.healthScore ?? 0;
+
+  const SortableHeader = ({ field, children }: { field: SortField; children: React.ReactNode }) => (
+    <TableHead
+      className="cursor-pointer select-none whitespace-nowrap"
+      onClick={() => handleSort(field)}
+    >
+      <div className="flex items-center gap-1">
+        {children}
+        {sortField === field ? (
+          sortDirection === "asc" ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />
+        ) : (
+          <ArrowUpDown className="h-3 w-3 text-muted-foreground/40" />
+        )}
+      </div>
+    </TableHead>
+  );
 
   return (
     <div className="p-6 space-y-6" data-testid="page-financial-insights">
@@ -313,6 +409,133 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
           </CardContent>
         </Card>
       </div>
+
+      <Card data-testid="card-opportunity-loss-report">
+        <CardHeader className="pb-3">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="space-y-1">
+              <CardTitle className="text-base flex items-center gap-2">
+                <FileText className="h-4 w-4" />
+                Opportunity Loss Report
+              </CardTitle>
+              <p className="text-xs text-muted-foreground">
+                Simulated stock-out opportunity cost analysis for {tenant.name} | Brand Loyalty Penalty: 15%
+              </p>
+            </div>
+            <Badge variant="outline" className="text-xs font-mono" data-testid="badge-currency">AED</Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">Total Opportunity Loss</p>
+              <p className="text-lg font-bold text-destructive" data-testid="text-total-opp-loss">{formatAED(totalOpportunityLossAED)}</p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">Base Revenue Loss</p>
+              <p className="text-lg font-semibold" data-testid="text-base-loss">{formatAED(totalBaseLossAED)}</p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">Brand Loyalty Penalty</p>
+              <p className="text-lg font-semibold" data-testid="text-total-penalty">{formatAED(totalPenaltyAED)}</p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">High Risk Items</p>
+              <p className="text-lg font-semibold" data-testid="text-sim-high-risk">{highRiskCount} of {simulatedReport.length}</p>
+            </div>
+          </div>
+
+          <Separator />
+
+          <div className="rounded-md border" data-testid="table-opportunity-loss">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/30">
+                  <SortableHeader field="sku">SKU</SortableHeader>
+                  <SortableHeader field="productName">Product</SortableHeader>
+                  <SortableHeader field="category">Category</SortableHeader>
+                  <SortableHeader field="currentStock">Stock</SortableHeader>
+                  <TableHead className="whitespace-nowrap text-right">Lead Time</TableHead>
+                  <TableHead className="whitespace-nowrap text-right">Demand/Day</TableHead>
+                  <SortableHeader field="baseLossAED">
+                    <span className="ml-auto">Base Loss (AED)</span>
+                  </SortableHeader>
+                  <SortableHeader field="penaltyAED">
+                    <span className="ml-auto">Penalty (AED)</span>
+                  </SortableHeader>
+                  <SortableHeader field="totalLossAED">
+                    <span className="ml-auto">Total Loss (AED)</span>
+                  </SortableHeader>
+                  <TableHead className="text-center">Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {displayedRows.map((row) => {
+                  const isAtRisk = row.currentStock <= row.reorderPoint;
+                  const isCritical = row.currentStock === 0;
+                  return (
+                    <TableRow
+                      key={row.id}
+                      className={isCritical ? "bg-destructive/5" : isAtRisk ? "bg-amber-500/5" : ""}
+                      data-testid={`row-item-${row.sku}`}
+                    >
+                      <TableCell className="font-mono text-xs">{row.sku}</TableCell>
+                      <TableCell className="font-medium max-w-[180px] truncate">{row.productName}</TableCell>
+                      <TableCell className="text-muted-foreground text-xs">{row.category}</TableCell>
+                      <TableCell>
+                        <span className={`font-mono text-sm ${isCritical ? "text-destructive font-semibold" : isAtRisk ? "text-amber-600 dark:text-amber-400" : ""}`}>
+                          {row.currentStock.toLocaleString()}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right text-muted-foreground">{row.leadTime}d</TableCell>
+                      <TableCell className="text-right text-muted-foreground">{row.avgDailySales.toFixed(1)}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{formatAED(row.baseLossAED)}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">{formatAED(row.penaltyAED)}</TableCell>
+                      <TableCell className="text-right font-mono text-sm font-semibold" data-testid={`text-total-loss-${row.sku}`}>
+                        {formatAED(row.totalLossAED)}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        {isCritical ? (
+                          <Badge variant="destructive">Critical</Badge>
+                        ) : isAtRisk ? (
+                          <Badge variant="outline">At Risk</Badge>
+                        ) : (
+                          <Badge variant="secondary">OK</Badge>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+
+          {sortedReport.length > 10 && (
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-muted-foreground">
+                Showing {displayedRows.length} of {sortedReport.length} simulated items
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowAllRows(!showAllRows)}
+                data-testid="button-toggle-rows"
+              >
+                {showAllRows ? "Show Less" : `Show All ${sortedReport.length}`}
+              </Button>
+            </div>
+          )}
+
+          <div className="p-3 rounded-md bg-muted/40 space-y-1">
+            <p className="text-xs font-medium">Report Methodology</p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Opportunity Loss = Unit Price (USD) x Avg. Daily Sales x Lead Time (days), converted at USD/AED 3.6725.
+              A 15% Brand Loyalty Penalty is applied to account for long-term customer attrition due to stock-out events.
+              Data is generated deterministically per tenant for simulation and forecasting purposes.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
 
       {stockoutItems.length > 0 && (
         <Card>
