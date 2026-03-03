@@ -12,12 +12,17 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowUpDown,
+  Search,
+  BrainCircuit,
+  Briefcase,
+  Sparkles,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -65,7 +70,6 @@ function MetricCard({
   value,
   subtitle,
   icon: Icon,
-  trend,
   testId,
 }: {
   title: string;
@@ -101,13 +105,57 @@ const CHART_COLORS = [
   "hsl(197, 37%, 40%)",
 ];
 
-type SortField = "sku" | "productName" | "category" | "currentStock" | "baseLossAED" | "penaltyAED" | "totalLossAED";
+type SortField = "productName" | "currentStock" | "priceAED" | "totalLossAED";
 type SortDirection = "asc" | "desc";
+
+function generateAIInsights(
+  simulatedReport: Array<{
+    productName: string;
+    category: string;
+    currentStock: number;
+    reorderPoint: number;
+    totalLossAED: number;
+  }>
+) {
+  const atRiskItems = simulatedReport
+    .filter((r) => r.currentStock <= r.reorderPoint)
+    .sort((a, b) => b.totalLossAED - a.totalLossAED);
+
+  if (atRiskItems.length === 0) {
+    return {
+      severity: "low" as const,
+      line1: "All product lines are currently above reorder thresholds. No immediate stock-out risk detected across the portfolio.",
+      line2: "Continue monitoring demand patterns and maintain current replenishment cadence to preserve this healthy position.",
+    };
+  }
+
+  const topRiskItem = atRiskItems[0];
+  const topCategory = atRiskItems.reduce((acc, item) => {
+    acc[item.category] = (acc[item.category] || 0) + item.totalLossAED;
+    return acc;
+  }, {} as Record<string, number>);
+  const worstCategory = Object.entries(topCategory).sort(([, a], [, b]) => b - a)[0];
+  const criticalCount = atRiskItems.filter((r) => r.currentStock === 0).length;
+
+  const line1 = criticalCount > 0
+    ? `Warning: ${topRiskItem.productName} stock-outs are projected to cost ${formatAED(topRiskItem.totalLossAED)} during the current lead-time window. ${criticalCount} SKU${criticalCount > 1 ? "s" : ""} at zero inventory require emergency procurement action.`
+    : `Caution: ${topRiskItem.productName} is approaching critical stock levels with an estimated exposure of ${formatAED(topRiskItem.totalLossAED)}. Current inventory will not sustain demand through the supplier lead time.`;
+
+  const totalAtRiskLoss = atRiskItems.reduce((s, r) => s + r.totalLossAED, 0);
+  const line2 = `The ${worstCategory[0]} category accounts for ${formatAED(worstCategory[1])} in projected losses. Immediate reorder of ${atRiskItems.length} at-risk SKU${atRiskItems.length > 1 ? "s" : ""} is recommended to prevent ${formatAED(totalAtRiskLoss)} in aggregate opportunity loss.`;
+
+  return {
+    severity: (criticalCount > 0 ? "critical" : "warning") as "critical" | "warning",
+    line1,
+    line2,
+  };
+}
 
 export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
   const [sortField, setSortField] = useState<SortField>("totalLossAED");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [showAllRows, setShowAllRows] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
 
   const { data: analytics, isLoading: analyticsLoading } = useQuery<AnalyticsResult | null>({
     queryKey: ["/api/analytics", tenant?.id],
@@ -128,6 +176,7 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
       const loss = riskService.calculateOpportunityLoss(item.price, item.avgDailySales, item.leadTime);
       return {
         ...item,
+        priceAED: item.price * USD_TO_AED,
         baseLossAED: loss.baseLoss * USD_TO_AED,
         penaltyAED: loss.brandLoyaltyPenalty * USD_TO_AED,
         totalLossAED: loss.totalLoss * USD_TO_AED,
@@ -136,8 +185,19 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
     });
   }, [tenant, riskService]);
 
+  const filteredReport = useMemo(() => {
+    if (!searchQuery.trim()) return simulatedReport;
+    const q = searchQuery.toLowerCase();
+    return simulatedReport.filter(
+      (r) =>
+        r.productName.toLowerCase().includes(q) ||
+        r.sku.toLowerCase().includes(q) ||
+        r.category.toLowerCase().includes(q)
+    );
+  }, [simulatedReport, searchQuery]);
+
   const sortedReport = useMemo(() => {
-    return [...simulatedReport].sort((a, b) => {
+    return [...filteredReport].sort((a, b) => {
       const aVal = a[sortField];
       const bVal = b[sortField];
       if (typeof aVal === "string" && typeof bVal === "string") {
@@ -147,7 +207,7 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
       const numB = Number(bVal);
       return sortDirection === "asc" ? numA - numB : numB - numA;
     });
-  }, [simulatedReport, sortField, sortDirection]);
+  }, [filteredReport, sortField, sortDirection]);
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -164,6 +224,8 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
   const totalBaseLossAED = simulatedReport.reduce((sum, r) => sum + r.baseLossAED, 0);
   const totalPenaltyAED = simulatedReport.reduce((sum, r) => sum + r.penaltyAED, 0);
   const highRiskCount = simulatedReport.filter((r) => r.currentStock <= r.reorderPoint).length;
+
+  const aiInsights = useMemo(() => generateAIInsights(simulatedReport), [simulatedReport]);
 
   if (!tenant) {
     return (
@@ -185,6 +247,7 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
     return (
       <div className="p-6 space-y-6">
         <Skeleton className="h-8 w-64" />
+        <Skeleton className="h-44" />
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-28" />)}
         </div>
@@ -229,9 +292,9 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
 
   const healthScore = analytics?.healthScore ?? 0;
 
-  const SortableHeader = ({ field, children }: { field: SortField; children: React.ReactNode }) => (
+  const SortableHeader = ({ field, children, className }: { field: SortField; children: React.ReactNode; className?: string }) => (
     <TableHead
-      className="cursor-pointer select-none whitespace-nowrap"
+      className={`cursor-pointer select-none whitespace-nowrap ${className || ""}`}
       onClick={() => handleSort(field)}
     >
       <div className="flex items-center gap-1">
@@ -245,6 +308,27 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
     </TableHead>
   );
 
+  const insightBorderColor =
+    aiInsights.severity === "critical"
+      ? "border-destructive/30"
+      : aiInsights.severity === "warning"
+        ? "border-amber-500/30"
+        : "border-emerald-500/30";
+
+  const insightBgColor =
+    aiInsights.severity === "critical"
+      ? "bg-destructive/5 dark:bg-destructive/10"
+      : aiInsights.severity === "warning"
+        ? "bg-amber-500/5 dark:bg-amber-500/10"
+        : "bg-emerald-500/5 dark:bg-emerald-500/10";
+
+  const insightAccent =
+    aiInsights.severity === "critical"
+      ? "text-destructive"
+      : aiInsights.severity === "warning"
+        ? "text-amber-600 dark:text-amber-400"
+        : "text-emerald-600 dark:text-emerald-400";
+
   return (
     <div className="p-6 space-y-6" data-testid="page-financial-insights">
       <div>
@@ -253,6 +337,59 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
           Risk analysis and financial metrics for {tenant.name}
         </p>
       </div>
+
+      <Card className={`border-l-0 border-r-0 border-t-0 border-b-2 ${insightBorderColor} ${insightBgColor} rounded-md`} data-testid="card-ceo-briefing">
+        <CardHeader className="pb-2">
+          <div className="flex items-center justify-between gap-4 flex-wrap">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Briefcase className="h-4 w-4" />
+              CEO Briefing
+            </CardTitle>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Badge variant={aiInsights.severity === "critical" ? "destructive" : aiInsights.severity === "warning" ? "outline" : "secondary"} data-testid="badge-severity">
+                {aiInsights.severity === "critical" ? "Immediate Action Required" : aiInsights.severity === "warning" ? "Attention Needed" : "All Clear"}
+              </Badge>
+              <Badge variant="outline" className="text-xs font-mono">AED</Badge>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">Total Potential Loss</p>
+              <p className={`text-xl font-bold ${insightAccent}`} data-testid="text-ceo-total-loss">{formatAED(totalOpportunityLossAED)}</p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">Base Revenue Exposure</p>
+              <p className="text-xl font-semibold" data-testid="text-ceo-base-loss">{formatAED(totalBaseLossAED)}</p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">Brand Loyalty Penalty</p>
+              <p className="text-xl font-semibold" data-testid="text-ceo-penalty">{formatAED(totalPenaltyAED)}</p>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">SKUs at Risk</p>
+              <p className="text-xl font-semibold" data-testid="text-ceo-risk-count">{highRiskCount} <span className="text-sm font-normal text-muted-foreground">of {simulatedReport.length}</span></p>
+            </div>
+          </div>
+
+          <Separator />
+
+          <div className="flex gap-3 items-start" data-testid="ai-insight-block">
+            <div className={`flex h-8 w-8 items-center justify-center rounded-md flex-shrink-0 ${aiInsights.severity === "critical" ? "bg-destructive/15" : aiInsights.severity === "warning" ? "bg-amber-500/15" : "bg-emerald-500/15"}`}>
+              <Sparkles className={`h-4 w-4 ${insightAccent}`} />
+            </div>
+            <div className="space-y-1.5 min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider flex items-center gap-1.5">
+                <BrainCircuit className="h-3 w-3" />
+                AI Insight
+              </p>
+              <p className="text-sm leading-relaxed" data-testid="text-ai-insight-1">{aiInsights.line1}</p>
+              <p className="text-sm leading-relaxed text-muted-foreground" data-testid="text-ai-insight-2">{aiInsights.line2}</p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard
@@ -361,23 +498,13 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
             ) : (
               <ResponsiveContainer width="100%" height={240}>
                 <PieChart>
-                  <Pie
-                    data={riskDistribution}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={50}
-                    outerRadius={80}
-                    paddingAngle={3}
-                    dataKey="value"
-                  >
+                  <Pie data={riskDistribution} cx="50%" cy="50%" innerRadius={50} outerRadius={80} paddingAngle={3} dataKey="value">
                     {riskDistribution.map((entry, index) => (
                       <Cell key={index} fill={entry.fill} />
                     ))}
                   </Pie>
                   <Legend iconSize={8} wrapperStyle={{ fontSize: "12px" }} />
-                  <Tooltip
-                    contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "6px", fontSize: "12px" }}
-                  />
+                  <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "6px", fontSize: "12px" }} />
                 </PieChart>
               </ResponsiveContainer>
             )}
@@ -399,9 +526,7 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
                   <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                   <XAxis dataKey="range" tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                   <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
-                  <Tooltip
-                    contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "6px", fontSize: "12px" }}
-                  />
+                  <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "6px", fontSize: "12px" }} />
                   <Area type="monotone" dataKey="count" stroke="hsl(217, 91%, 60%)" fill="hsl(217, 91%, 60%)" fillOpacity={0.15} strokeWidth={2} />
                 </AreaChart>
               </ResponsiveContainer>
@@ -419,93 +544,91 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
                 Opportunity Loss Report
               </CardTitle>
               <p className="text-xs text-muted-foreground">
-                Simulated stock-out opportunity cost analysis for {tenant.name} | Brand Loyalty Penalty: 15%
+                Simulated stock-out opportunity cost analysis | Brand Loyalty Penalty: 15% | Currency: AED
               </p>
             </div>
-            <Badge variant="outline" className="text-xs font-mono" data-testid="badge-currency">AED</Badge>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">Total Opportunity Loss</p>
-              <p className="text-lg font-bold text-destructive" data-testid="text-total-opp-loss">{formatAED(totalOpportunityLossAED)}</p>
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">Base Revenue Loss</p>
-              <p className="text-lg font-semibold" data-testid="text-base-loss">{formatAED(totalBaseLossAED)}</p>
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">Brand Loyalty Penalty</p>
-              <p className="text-lg font-semibold" data-testid="text-total-penalty">{formatAED(totalPenaltyAED)}</p>
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">High Risk Items</p>
-              <p className="text-lg font-semibold" data-testid="text-sim-high-risk">{highRiskCount} of {simulatedReport.length}</p>
-            </div>
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              type="search"
+              placeholder="Search by product name, SKU, or category..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-9"
+              data-testid="input-search-products"
+            />
           </div>
-
-          <Separator />
 
           <div className="rounded-md border" data-testid="table-opportunity-loss">
             <Table>
               <TableHeader>
                 <TableRow className="bg-muted/30">
-                  <SortableHeader field="sku">SKU</SortableHeader>
-                  <SortableHeader field="productName">Product</SortableHeader>
-                  <SortableHeader field="category">Category</SortableHeader>
-                  <SortableHeader field="currentStock">Stock</SortableHeader>
-                  <TableHead className="whitespace-nowrap text-right">Lead Time</TableHead>
-                  <TableHead className="whitespace-nowrap text-right">Demand/Day</TableHead>
-                  <SortableHeader field="baseLossAED">
-                    <span className="ml-auto">Base Loss (AED)</span>
+                  <SortableHeader field="productName">Product Name</SortableHeader>
+                  <SortableHeader field="currentStock">Current Stock</SortableHeader>
+                  <SortableHeader field="priceAED" className="text-right">
+                    <span className="ml-auto">Unit Price (AED)</span>
                   </SortableHeader>
-                  <SortableHeader field="penaltyAED">
-                    <span className="ml-auto">Penalty (AED)</span>
-                  </SortableHeader>
-                  <SortableHeader field="totalLossAED">
-                    <span className="ml-auto">Total Loss (AED)</span>
+                  <SortableHeader field="totalLossAED" className="text-right">
+                    <span className="ml-auto">Opportunity Loss (AED)</span>
                   </SortableHeader>
                   <TableHead className="text-center">Status</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {displayedRows.map((row) => {
-                  const isAtRisk = row.currentStock <= row.reorderPoint;
-                  const isCritical = row.currentStock === 0;
-                  return (
-                    <TableRow
-                      key={row.id}
-                      className={isCritical ? "bg-destructive/5" : isAtRisk ? "bg-amber-500/5" : ""}
-                      data-testid={`row-item-${row.sku}`}
-                    >
-                      <TableCell className="font-mono text-xs">{row.sku}</TableCell>
-                      <TableCell className="font-medium max-w-[180px] truncate">{row.productName}</TableCell>
-                      <TableCell className="text-muted-foreground text-xs">{row.category}</TableCell>
-                      <TableCell>
-                        <span className={`font-mono text-sm ${isCritical ? "text-destructive font-semibold" : isAtRisk ? "text-amber-600 dark:text-amber-400" : ""}`}>
-                          {row.currentStock.toLocaleString()}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-right text-muted-foreground">{row.leadTime}d</TableCell>
-                      <TableCell className="text-right text-muted-foreground">{row.avgDailySales.toFixed(1)}</TableCell>
-                      <TableCell className="text-right font-mono text-xs">{formatAED(row.baseLossAED)}</TableCell>
-                      <TableCell className="text-right font-mono text-xs">{formatAED(row.penaltyAED)}</TableCell>
-                      <TableCell className="text-right font-mono text-sm font-semibold" data-testid={`text-total-loss-${row.sku}`}>
-                        {formatAED(row.totalLossAED)}
-                      </TableCell>
-                      <TableCell className="text-center">
-                        {isCritical ? (
-                          <Badge variant="destructive">Critical</Badge>
-                        ) : isAtRisk ? (
-                          <Badge variant="outline">At Risk</Badge>
-                        ) : (
-                          <Badge variant="secondary">OK</Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
+                {displayedRows.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                      {searchQuery ? "No products match your search." : "No data available."}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  displayedRows.map((row) => {
+                    const isAtRisk = row.currentStock <= row.reorderPoint;
+                    const isCritical = row.currentStock === 0;
+                    return (
+                      <TableRow
+                        key={row.id}
+                        className={isCritical ? "bg-destructive/5" : isAtRisk ? "bg-amber-500/5" : ""}
+                        data-testid={`row-item-${row.sku}`}
+                      >
+                        <TableCell>
+                          <div className="min-w-0">
+                            <p className="font-medium truncate max-w-[220px]" data-testid={`text-product-name-${row.sku}`}>{row.productName}</p>
+                            <p className="text-xs text-muted-foreground">{row.sku} / {row.category}</p>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <span className={`font-mono text-sm ${isCritical ? "text-destructive font-bold" : isAtRisk ? "text-amber-600 dark:text-amber-400 font-semibold" : ""}`}>
+                              {row.currentStock.toLocaleString()}
+                            </span>
+                            {isAtRisk && (
+                              <span className="text-xs text-muted-foreground">/ {row.reorderPoint.toLocaleString()}</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-sm">{formatAED(row.priceAED)}</TableCell>
+                        <TableCell className="text-right" data-testid={`text-total-loss-${row.sku}`}>
+                          <span className={`font-mono text-sm font-semibold ${isCritical ? "text-destructive" : isAtRisk ? "text-amber-600 dark:text-amber-400" : ""}`}>
+                            {formatAED(row.totalLossAED)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-center">
+                          {isCritical ? (
+                            <Badge variant="destructive">Critical</Badge>
+                          ) : isAtRisk ? (
+                            <Badge variant="outline">At Risk</Badge>
+                          ) : (
+                            <Badge variant="secondary">OK</Badge>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
               </TableBody>
             </Table>
           </div>
@@ -513,7 +636,7 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
           {sortedReport.length > 10 && (
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">
-                Showing {displayedRows.length} of {sortedReport.length} simulated items
+                Showing {displayedRows.length} of {sortedReport.length} items{searchQuery ? ` matching "${searchQuery}"` : ""}
               </p>
               <Button
                 variant="outline"
