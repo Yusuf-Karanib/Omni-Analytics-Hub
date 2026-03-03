@@ -1,5 +1,5 @@
 import { useLocation, Link } from "wouter";
-import { Database, BarChart3, Activity, Building2 } from "lucide-react";
+import { Database, BarChart3, Activity, Building2, ShieldAlert } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -13,6 +13,9 @@ import {
   SidebarFooter,
 } from "@/components/ui/sidebar";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
 import type { Tenant } from "@shared/schema";
 
 const navItems = [
@@ -25,9 +28,11 @@ interface AppSidebarProps {
   currentTenant: Tenant | null;
   tenants: Tenant[];
   onTenantChange: (tenant: Tenant) => void;
+  crisisMode: boolean;
+  onCrisisModeChange: (value: boolean) => void;
 }
 
-export function AppSidebar({ currentTenant, tenants, onTenantChange }: AppSidebarProps) {
+export function AppSidebar({ currentTenant, tenants, onTenantChange, crisisMode, onCrisisModeChange }: AppSidebarProps) {
   const [location] = useLocation();
 
   return (
@@ -64,6 +69,40 @@ export function AppSidebar({ currentTenant, tenants, onTenantChange }: AppSideba
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>Simulation</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <div className="px-2 py-1">
+              <div
+                className={`flex items-center gap-3 rounded-md p-3 transition-colors duration-300 ${
+                  crisisMode ? "bg-destructive/10" : "bg-muted/50"
+                }`}
+                data-testid="crisis-mode-panel"
+              >
+                <ShieldAlert className={`h-4 w-4 flex-shrink-0 ${crisisMode ? "text-destructive" : "text-muted-foreground"}`} />
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <Label
+                    htmlFor="crisis-toggle"
+                    className={`text-xs font-medium cursor-pointer leading-tight block ${crisisMode ? "text-destructive" : ""}`}
+                  >
+                    Simulate Supply Chain Crisis
+                  </Label>
+                  <p className="text-[10px] text-muted-foreground leading-snug">
+                    {crisisMode ? "Risk factor 1.5x active" : "Apply 1.5x lead time multiplier"}
+                  </p>
+                </div>
+                <Switch
+                  id="crisis-toggle"
+                  checked={crisisMode}
+                  onCheckedChange={onCrisisModeChange}
+                  data-testid="switch-crisis-mode"
+                />
+              </div>
+            </div>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
         <SidebarGroup>
           <SidebarGroupLabel>Tenants</SidebarGroupLabel>
           <SidebarGroupContent>

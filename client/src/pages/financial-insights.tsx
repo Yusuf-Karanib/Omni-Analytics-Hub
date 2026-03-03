@@ -63,6 +63,7 @@ function formatAED(value: number): string {
 
 interface FinancialInsightsProps {
   tenant: Tenant | null;
+  crisisMode?: boolean;
 }
 
 function MetricCard({
@@ -151,7 +152,7 @@ function generateAIInsights(
   };
 }
 
-export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
+export default function FinancialInsights({ tenant, crisisMode = false }: FinancialInsightsProps) {
   const [sortField, setSortField] = useState<SortField>("totalLossAED");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [showAllRows, setShowAllRows] = useState(false);
@@ -169,10 +170,34 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
 
   const riskService = useMemo(() => new FinancialRiskService({ brandLoyaltyPenaltyRate: 0.15 }), []);
 
-  const simulatedReport = useMemo(() => {
+  const baseSimItems = useMemo(() => {
     if (!tenant) return [];
-    const simItems = riskService.generateSimulatedData(tenant.name, 20);
-    return simItems.map((item) => {
+    return riskService.generateSimulatedData(tenant.name, 20);
+  }, [tenant, riskService]);
+
+  const crisisRiskResult = useMemo(() => {
+    if (!crisisMode || baseSimItems.length === 0) return null;
+    return riskService.applyMarketRisk(baseSimItems, 1.5);
+  }, [crisisMode, baseSimItems, riskService]);
+
+  const simulatedReport = useMemo(() => {
+    if (baseSimItems.length === 0) return [];
+
+    if (crisisMode && crisisRiskResult) {
+      return crisisRiskResult.items.map((ri) => ({
+        ...ri.item,
+        priceAED: ri.item.price * USD_TO_AED,
+        baseLossAED: ri.adjustedLoss.baseLoss * USD_TO_AED,
+        penaltyAED: ri.adjustedLoss.brandLoyaltyPenalty * USD_TO_AED,
+        totalLossAED: ri.adjustedLoss.totalLoss * USD_TO_AED,
+        penaltyRate: ri.adjustedLoss.brandLoyaltyPenaltyRate,
+        baselineTotalLossAED: ri.baselineLoss.totalLoss * USD_TO_AED,
+        incrementalLossAED: ri.incrementalLoss * USD_TO_AED,
+        adjustedLeadTime: ri.adjustedLeadTime,
+      }));
+    }
+
+    return baseSimItems.map((item) => {
       const loss = riskService.calculateOpportunityLoss(item.price, item.avgDailySales, item.leadTime);
       return {
         ...item,
@@ -181,9 +206,12 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
         penaltyAED: loss.brandLoyaltyPenalty * USD_TO_AED,
         totalLossAED: loss.totalLoss * USD_TO_AED,
         penaltyRate: loss.brandLoyaltyPenaltyRate,
+        baselineTotalLossAED: undefined as number | undefined,
+        incrementalLossAED: undefined as number | undefined,
+        adjustedLeadTime: undefined as number | undefined,
       };
     });
-  }, [tenant, riskService]);
+  }, [baseSimItems, crisisMode, crisisRiskResult, riskService]);
 
   const filteredReport = useMemo(() => {
     if (!searchQuery.trim()) return simulatedReport;
@@ -308,22 +336,25 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
     </TableHead>
   );
 
-  const insightBorderColor =
-    aiInsights.severity === "critical"
+  const insightBorderColor = crisisMode
+    ? "border-destructive/50"
+    : aiInsights.severity === "critical"
       ? "border-destructive/30"
       : aiInsights.severity === "warning"
         ? "border-amber-500/30"
         : "border-emerald-500/30";
 
-  const insightBgColor =
-    aiInsights.severity === "critical"
+  const insightBgColor = crisisMode
+    ? "bg-destructive/5 dark:bg-destructive/10"
+    : aiInsights.severity === "critical"
       ? "bg-destructive/5 dark:bg-destructive/10"
       : aiInsights.severity === "warning"
         ? "bg-amber-500/5 dark:bg-amber-500/10"
         : "bg-emerald-500/5 dark:bg-emerald-500/10";
 
-  const insightAccent =
-    aiInsights.severity === "critical"
+  const insightAccent = crisisMode
+    ? "text-destructive"
+    : aiInsights.severity === "critical"
       ? "text-destructive"
       : aiInsights.severity === "warning"
         ? "text-amber-600 dark:text-amber-400"
@@ -346,30 +377,43 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
               CEO Briefing
             </CardTitle>
             <div className="flex items-center gap-2 flex-wrap">
-              <Badge variant={aiInsights.severity === "critical" ? "destructive" : aiInsights.severity === "warning" ? "outline" : "secondary"} data-testid="badge-severity">
-                {aiInsights.severity === "critical" ? "Immediate Action Required" : aiInsights.severity === "warning" ? "Attention Needed" : "All Clear"}
+              {crisisMode && (
+                <Badge variant="destructive" className="animate-pulse" data-testid="badge-crisis-mode">
+                  <AlertTriangle className="h-3 w-3 mr-1" />
+                  Crisis Simulation Active
+                </Badge>
+              )}
+              <Badge variant={crisisMode ? "destructive" : aiInsights.severity === "critical" ? "destructive" : aiInsights.severity === "warning" ? "outline" : "secondary"} data-testid="badge-severity">
+                {crisisMode ? "Immediate Action Required" : aiInsights.severity === "critical" ? "Immediate Action Required" : aiInsights.severity === "warning" ? "Attention Needed" : "All Clear"}
               </Badge>
               <Badge variant="outline" className="text-xs font-mono">AED</Badge>
             </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className={`grid gap-4 ${crisisMode ? "grid-cols-2 lg:grid-cols-5" : "grid-cols-2 lg:grid-cols-4"}`}>
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground uppercase tracking-wider">Total Potential Loss</p>
-              <p className={`text-xl font-bold ${insightAccent}`} data-testid="text-ceo-total-loss">{formatAED(totalOpportunityLossAED)}</p>
+              <p className={`text-xl font-bold ${insightAccent} ${crisisMode ? "transition-colors duration-300" : ""}`} data-testid="text-ceo-total-loss">{formatAED(totalOpportunityLossAED)}</p>
             </div>
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground uppercase tracking-wider">Base Revenue Exposure</p>
-              <p className="text-xl font-semibold" data-testid="text-ceo-base-loss">{formatAED(totalBaseLossAED)}</p>
+              <p className={`text-xl font-semibold ${crisisMode ? "text-destructive" : ""}`} data-testid="text-ceo-base-loss">{formatAED(totalBaseLossAED)}</p>
             </div>
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground uppercase tracking-wider">Brand Loyalty Penalty</p>
-              <p className="text-xl font-semibold" data-testid="text-ceo-penalty">{formatAED(totalPenaltyAED)}</p>
+              <p className={`text-xl font-semibold ${crisisMode ? "text-destructive" : ""}`} data-testid="text-ceo-penalty">{formatAED(totalPenaltyAED)}</p>
             </div>
+            {crisisMode && crisisRiskResult && (
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground uppercase tracking-wider">Crisis Increment</p>
+                <p className="text-xl font-bold text-destructive" data-testid="text-ceo-crisis-increment">+{formatAED(crisisRiskResult.portfolioIncrementalLoss * USD_TO_AED)}</p>
+                <p className="text-[10px] text-destructive/70">+{crisisRiskResult.portfolioLossIncreasePercent}% vs baseline</p>
+              </div>
+            )}
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground uppercase tracking-wider">SKUs at Risk</p>
-              <p className="text-xl font-semibold" data-testid="text-ceo-risk-count">{highRiskCount} <span className="text-sm font-normal text-muted-foreground">of {simulatedReport.length}</span></p>
+              <p className={`text-xl font-semibold ${crisisMode ? "text-destructive" : ""}`} data-testid="text-ceo-risk-count">{highRiskCount} <span className="text-sm font-normal text-muted-foreground">of {simulatedReport.length}</span></p>
             </div>
           </div>
 
@@ -543,8 +587,8 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
                 <FileText className="h-4 w-4" />
                 Opportunity Loss Report
               </CardTitle>
-              <p className="text-xs text-muted-foreground">
-                Simulated stock-out opportunity cost analysis | Brand Loyalty Penalty: 15% | Currency: AED
+              <p className={`text-xs ${crisisMode ? "text-destructive/70" : "text-muted-foreground"}`}>
+                Simulated stock-out opportunity cost analysis | Brand Loyalty Penalty: 15% | Currency: AED{crisisMode ? " | Risk Factor: 1.5x" : ""}
               </p>
             </div>
           </div>
@@ -612,9 +656,14 @@ export default function FinancialInsights({ tenant }: FinancialInsightsProps) {
                         </TableCell>
                         <TableCell className="text-right font-mono text-sm">{formatAED(row.priceAED)}</TableCell>
                         <TableCell className="text-right" data-testid={`text-total-loss-${row.sku}`}>
-                          <span className={`font-mono text-sm font-semibold ${isCritical ? "text-destructive" : isAtRisk ? "text-amber-600 dark:text-amber-400" : ""}`}>
+                          <span className={`font-mono text-sm font-semibold ${crisisMode ? "text-destructive" : isCritical ? "text-destructive" : isAtRisk ? "text-amber-600 dark:text-amber-400" : ""}`}>
                             {formatAED(row.totalLossAED)}
                           </span>
+                          {crisisMode && row.incrementalLossAED != null && row.incrementalLossAED > 0 && (
+                            <span className="block text-[10px] text-destructive/70 font-mono mt-0.5">
+                              +{formatAED(row.incrementalLossAED)}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="text-center">
                           {isCritical ? (

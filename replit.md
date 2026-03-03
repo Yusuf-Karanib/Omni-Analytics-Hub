@@ -6,13 +6,14 @@ Multi-tenant, company-agnostic inventory management and financial analytics plat
 ## Architecture
 
 ### Frontend (client/src/)
-- **App.tsx** - Main layout with SidebarProvider, routing, tenant state management
-- **components/app-sidebar.tsx** - Navigation sidebar with tenant switching
-- **components/theme-provider.tsx** - Light/dark theme provider
+- **App.tsx** - Main layout with SidebarProvider, routing, tenant state, crisis mode state management
+- **components/app-sidebar.tsx** - Navigation sidebar with tenant switching and "Simulate Supply Chain Crisis" toggle (riskFactor 1.5x)
+- **components/live-ticker.tsx** - Scrolling news-bar ticker at top of app; shows normal logistics headlines or crisis-mode alerts depending on state
+- **components/theme-provider.tsx** - Light/dark theme provider (defaults to dark)
 - **components/theme-toggle.tsx** - Theme toggle button
 - **pages/data-ingestion.tsx** - CSV/JSON file upload, dataset management, data preview
-- **pages/financial-insights.tsx** - Analytics dashboard with charts (Recharts), risk metrics, and Opportunity Loss Report (AED)
-- **FinancialRiskService.ts** - Client-side service for simulated opportunity loss calculations with Brand Loyalty Penalty
+- **pages/financial-insights.tsx** - Analytics dashboard with charts (Recharts), risk metrics, Opportunity Loss Report (AED), and crisis-mode dynamic UI (red values, incremental loss display)
+- **FinancialRiskService.ts** - Client-side service for opportunity loss calculations with Brand Loyalty Penalty and `applyMarketRisk(items, riskFactor)` for supply chain crisis simulation
 - **pages/system-health.tsx** - Platform status, module diagnostics, tenant overview
 
 ### Backend (server/)

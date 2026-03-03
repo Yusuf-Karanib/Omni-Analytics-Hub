@@ -9,6 +9,7 @@ import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LiveTicker } from "@/components/live-ticker";
 import NotFound from "@/pages/not-found";
 import DataIngestion from "@/pages/data-ingestion";
 import FinancialInsights from "@/pages/financial-insights";
@@ -17,6 +18,7 @@ import type { Tenant } from "@shared/schema";
 
 function AppContent() {
   const [currentTenant, setCurrentTenant] = useState<Tenant | null>(null);
+  const [crisisMode, setCrisisMode] = useState(false);
 
   const { data: tenants = [] } = useQuery<Tenant[]>({
     queryKey: ["/api/tenants"],
@@ -40,9 +42,12 @@ function AppContent() {
           currentTenant={currentTenant}
           tenants={tenants}
           onTenantChange={setCurrentTenant}
+          crisisMode={crisisMode}
+          onCrisisModeChange={setCrisisMode}
         />
         <div className="flex flex-col flex-1 min-w-0">
-          <header className="flex items-center justify-between gap-1 p-2 border-b h-12">
+          <LiveTicker crisisMode={crisisMode} />
+          <header className="flex items-center justify-between gap-1 px-2 border-b h-11">
             <SidebarTrigger data-testid="button-sidebar-toggle" />
             <ThemeToggle />
           </header>
@@ -52,7 +57,7 @@ function AppContent() {
                 <DataIngestion tenant={currentTenant} />
               </Route>
               <Route path="/insights">
-                <FinancialInsights tenant={currentTenant} />
+                <FinancialInsights tenant={currentTenant} crisisMode={crisisMode} />
               </Route>
               <Route path="/health">
                 <SystemHealth tenant={currentTenant} tenants={tenants} />

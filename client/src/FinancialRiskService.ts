@@ -37,6 +37,57 @@ export interface OpportunityLossResult {
   summary: string;
 }
 
+/** Scenario label describing the severity of a market risk event. */
+export type RiskScenarioLabel = "Minimal" | "Low" | "Moderate" | "High" | "Severe" | "Critical";
+
+/** Per-item result produced by `applyMarketRisk`. */
+export interface MarketRiskItemResult {
+  /** Reference to the original inventory item. */
+  item: InventoryItem;
+
+  /** Original lead time before the risk multiplier was applied (days). */
+  originalLeadTime: number;
+
+  /** Scaled lead time after applying the risk factor (days, rounded up). */
+  adjustedLeadTime: number;
+
+  /** Opportunity-loss calculated with the original lead time. */
+  baselineLoss: OpportunityLossResult;
+
+  /** Opportunity-loss re-calculated with the adjusted lead time. */
+  adjustedLoss: OpportunityLossResult;
+
+  /** Additional loss caused solely by the risk event (AED-aware display value in USD). */
+  incrementalLoss: number;
+}
+
+/** Aggregate result returned by `applyMarketRisk`. */
+export interface MarketRiskResult {
+  /** The multiplier that was applied (e.g. 1.5 = 50 % longer lead time). */
+  riskFactor: number;
+
+  /** Human-readable scenario classification. */
+  scenarioLabel: RiskScenarioLabel;
+
+  /** Per-item breakdown of baseline vs. adjusted losses. */
+  items: MarketRiskItemResult[];
+
+  /** Sum of all baseline total losses across the portfolio. */
+  portfolioBaselineLoss: number;
+
+  /** Sum of all adjusted total losses across the portfolio. */
+  portfolioAdjustedLoss: number;
+
+  /** portfolioAdjustedLoss − portfolioBaselineLoss */
+  portfolioIncrementalLoss: number;
+
+  /** Percentage increase in portfolio loss driven by the risk event. */
+  portfolioLossIncreasePercent: number;
+
+  /** Human-readable executive summary of the risk scenario. */
+  summary: string;
+}
+
 /** Optional configuration injected at construction time. */
 export interface FinancialRiskServiceConfig {
   /**
@@ -83,6 +134,7 @@ function formatUSD(value: number): string {
  *
  * Provides inventory-risk analytics for a multi-tenant platform:
  *  - Opportunity-loss calculation with a configurable Brand Loyalty Penalty
+ *  - Market-risk simulation via `applyMarketRisk` (port delays, shipping crises, etc.)
  *  - Deterministic simulated inventory data generation per tenant
  *
  * @example
@@ -206,7 +258,100 @@ export class FinancialRiskService {
     });
   }
 
+  /**
+   * Applies a market-risk multiplier to a portfolio of inventory items,
+   * modelling disruption events such as port delays, shipping crises, or
+   * supplier strikes that lengthen supplier lead times.
+   *
+   * For every item the method:
+   *  1. Scales `leadTime` by `riskFactor` (ceiling-rounded to whole days).
+   *  2. Re-runs `calculateOpportunityLoss` with the adjusted lead time.
+   *  3. Computes the incremental loss attributable to the risk event.
+   *
+   * **Risk factor guidance**
+   * | riskFactor | Scenario example                  |
+   * |-----------|-----------------------------------|
+   * | 1.0        | No disruption (baseline)          |
+   * | 1.2        | Minor congestion (+20 % delay)    |
+   * | 1.5        | Regional port strike (+50 %)      |
+   * | 2.0        | Major shipping crisis (×2 delay)  |
+   * | 3.0+       | Severe / force-majeure event      |
+   *
+   * @param items      – Array of `InventoryItem` objects (e.g. from `generateSimulatedData`).
+   * @param riskFactor – Multiplier applied to each item's `leadTime`. Must be ≥ 1.0.
+   * @returns          `MarketRiskResult` with per-item and aggregate breakdowns.
+   */
+  public applyMarketRisk(items: InventoryItem[], riskFactor: number): MarketRiskResult {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error("items must be a non-empty array of InventoryItem objects.");
+    }
+    if (!Number.isFinite(riskFactor) || riskFactor < 1) {
+      throw new RangeError(
+        `riskFactor must be a finite number ≥ 1.0, received ${riskFactor}.`
+      );
+    }
+
+    const riskItems: MarketRiskItemResult[] = items.map((item) => {
+      const originalLeadTime  = item.leadTime;
+      const adjustedLeadTime  = Math.ceil(originalLeadTime * riskFactor);
+
+      const baselineLoss = this.calculateOpportunityLoss(
+        item.price, item.avgDailySales, originalLeadTime
+      );
+      const adjustedLoss = this.calculateOpportunityLoss(
+        item.price, item.avgDailySales, adjustedLeadTime
+      );
+
+      return {
+        item,
+        originalLeadTime,
+        adjustedLeadTime,
+        baselineLoss,
+        adjustedLoss,
+        incrementalLoss: adjustedLoss.totalLoss - baselineLoss.totalLoss,
+      };
+    });
+
+    const portfolioBaselineLoss  = riskItems.reduce((s, r) => s + r.baselineLoss.totalLoss,  0);
+    const portfolioAdjustedLoss  = riskItems.reduce((s, r) => s + r.adjustedLoss.totalLoss,  0);
+    const portfolioIncrementalLoss = portfolioAdjustedLoss - portfolioBaselineLoss;
+    const portfolioLossIncreasePercent =
+      portfolioBaselineLoss > 0
+        ? parseFloat(((portfolioIncrementalLoss / portfolioBaselineLoss) * 100).toFixed(2))
+        : 0;
+
+    const scenarioLabel = this.classifyRiskScenario(riskFactor);
+
+    return {
+      riskFactor,
+      scenarioLabel,
+      items: riskItems,
+      portfolioBaselineLoss,
+      portfolioAdjustedLoss,
+      portfolioIncrementalLoss,
+      portfolioLossIncreasePercent,
+      summary: [
+        `[${scenarioLabel} Risk — ×${riskFactor} multiplier]`,
+        `Analysed ${items.length} item(s).`,
+        `Portfolio baseline loss: ${formatUSD(portfolioBaselineLoss)}.`,
+        `Portfolio loss under risk scenario: ${formatUSD(portfolioAdjustedLoss)}.`,
+        `Incremental exposure: ${formatUSD(portfolioIncrementalLoss)}`,
+        `(+${portfolioLossIncreasePercent}% increase).`,
+      ].join(" "),
+    };
+  }
+
   // ── Private Utilities ──────────────────────────────────────
+
+  /** Maps a numeric risk factor to a human-readable scenario label. */
+  private classifyRiskScenario(riskFactor: number): RiskScenarioLabel {
+    if (riskFactor < 1.1)  return "Minimal";
+    if (riskFactor < 1.25) return "Low";
+    if (riskFactor < 1.5)  return "Moderate";
+    if (riskFactor < 2.0)  return "High";
+    if (riskFactor < 3.0)  return "Severe";
+    return "Critical";
+  }
 
   /** Simple djb2-style hash for reproducible per-tenant seeds. */
   private hashString(str: string): number {
